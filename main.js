@@ -1,6 +1,8 @@
 const http = require("http");
-const fs = require("fs");
+const fs = require("fs").promises;
 const { program } = require("commander");
+const { XMLBuilder } = require("fast-xml-parser");
+const url = require("url");
 
 program
   .requiredOption("-i, --input <path>", "Input file path")
@@ -10,16 +12,58 @@ program
 program.parse(process.argv);
 const options = program.opts();
 
-if (!fs.existsSync(options.input)) {
-  console.error("Cannot find input file");
-  process.exit(1);
-}
+const server = http.createServer(async (req, res) => {
+  const query = url.parse(req.url, true).query;
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Server is running!");
+  try {
+    const data = await fs.readFile(options.input, "utf8");
+
+    // обробка NDJSON
+    const flights = data
+      .trim()
+      .split("\n")
+      .map(line => line.trim())
+      .filter(line => line.length > 0)
+      .map(line => JSON.parse(line));
+
+    // фільтрація за airtime_min (якщо є)
+    let filtered = flights;
+    if (query.airtime_min) {
+      const min = parseFloat(query.airtime_min);
+      filtered = filtered.filter(f => f.AIR_TIME > min);
+    }
+
+    // формуємо об'єкт для XML з кореневим елементом
+    const xmlData = {
+      root: {
+        flights: {
+          flight: filtered.slice(0, 20).map(f => {
+            const flightObj = {};
+            if (query.date === "true") flightObj.date = f.FL_DATE;
+            if (f.AIR_TIME) flightObj.air_time = f.AIR_TIME;
+            if (f.DISTANCE) flightObj.distance = f.DISTANCE;
+            return flightObj;
+          })
+        }
+      }
+    };
+
+    // створюємо XML через XMLBuilder
+    const builder = new XMLBuilder({ 
+      format: true,
+      ignoreAttributes: false 
+    });
+    const xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + builder.build(xmlData);
+
+    res.writeHead(200, { "Content-Type": "application/xml; charset=utf-8" });
+    res.end(xml);
+  } catch (err) {
+    console.error("❌ Error:", err.message);
+    res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Server error");
+  }
 });
 
 server.listen(options.port, options.host, () => {
-  console.log(`Server running at http://${options.host}:${options.port}/`);
+  console.log(`✅ Server running at http://${options.host}:${options.port}/`);
 });
